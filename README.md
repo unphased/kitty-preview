@@ -93,6 +93,17 @@ returns metadata only. The caller supplies a nonzero image ID;
 `delete_image(image_id)` frees the image and all its placements. Errors include invalid input, zero bounds or ID, and
 coordinate overflow. Reusing an ID replaces that terminal image.
 
+## Library: pixels
+
+Use `kitty_preview::pixels` to process JPEG and PNG bytes without a terminal.
+`sniff` checks the magic bytes; `dimensions` reports oriented dimensions without
+decoding pixels, and `decode` returns an EXIF-oriented `image::DynamicImage`.
+Both enforce the 128 MiB input and 64 million pixel limits. Use `crop` to copy a
+rectangle clipped to the image, and `resize_fit` to downscale to a maximum side
+with Lanczos3 for sharp text and edges, without upscaling. `encode_png` uses the
+same Fast + Paeth policy as Kitty uploads; `encode_jpeg` takes a quality setting
+and discards alpha.
+
 ## Production: upload once, place repeatedly
 
 ```text
