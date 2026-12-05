@@ -365,7 +365,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "jpg-preview"
+name = "kitty-preview"
 version = "0.1.0"
 dependencies = [
  "base64",

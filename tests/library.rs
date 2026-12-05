@@ -1,6 +1,6 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use jpg_preview::{
+use kitty_preview::{
     delete_image, hide_image, is_supported_image, place_image, render, upload_image,
 };
 use std::path::Path;
@@ -68,7 +68,7 @@ fn cli_accepts_extensionless_pdf_and_rejects_corrupt_pdf_without_uploading() {
     std::fs::create_dir(&root).unwrap();
     let path = root.join("document");
     let run = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_jpg-preview"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_kitty-preview"))
             .arg(&path)
             .args(["40", "20", "0", "0"])
             .output()

@@ -1,6 +1,8 @@
 [package]
-name = "jpg-preview"
+name = "kitty-preview"
 version = "0.1.0"
+description = "Image and PDF previews for terminals that support Kitty graphics"
+repository = "https://github.com/unphased/kitty-preview"
 edition = "2021"
 rust-version = "1.93"
 publish = false

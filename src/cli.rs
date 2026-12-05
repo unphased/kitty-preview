@@ -33,7 +33,7 @@ impl CliArgs {
 #[doc(hidden)]
 pub(super) fn cli_main() {
     if let Err(error) = run() {
-        eprintln!("jpg-preview: {error}");
+        eprintln!("kitty-preview: {error}");
         std::process::exit(1);
     }
 }
@@ -212,7 +212,7 @@ pub(super) fn parse_args(args: impl Iterator<Item = OsString>) -> Result<CliArgs
         (None, 0)
     };
     if args.len() != offset + 5 {
-        return Err("usage: jpg-preview [--lf-id ID] IMAGE WIDTH HEIGHT X Y".into());
+        return Err("usage: kitty-preview [--lf-id ID] IMAGE WIDTH HEIGHT X Y".into());
     }
     let number = |index: usize, name: &str| -> Result<usize, Box<dyn Error>> {
         let value = args[offset + index]

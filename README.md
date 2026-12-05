@@ -1,21 +1,32 @@
-# Rust image preview dogfood
+# kitty-preview
 
-Shared Rust JPEG, PNG, Sony ARW, and PDF previews for lf and dfdu. The renderer
-uploads PNG pixels once and uses Kitty placement metadata to fit the preview area.
-The executable keeps its original `jpg-preview` name for compatibility.
+Rust library and CLI for JPEG, PNG, Sony ARW, and PDF previews in terminals
+that support Kitty graphics. Shared by [lf's preview script][vim-config] and
+[the dfdu fork](https://github.com/unphased/dfdu). Previously `jpg-preview`.
+
+[vim-config]: https://github.com/unphased/vim-config
 
 **Production policy:** encode lossless PNG with **Fast compression + Paeth
 prediction**, upload once for the current content/version, then let the terminal
 resize/reposition resident pixels with placement commands. Geometry-only changes
 in our lf/dfdu integrations must not trigger image resampling, PNG encoding or
 pixel retransmission. Frontend scaling quality is independent of this policy.
-The [transport spike conclusions](../spikes/image-transport/README.md#conclusions-and-rollout-decision)
-explain what is already implemented and what remains unmeasured beyond Herdr.
+See the [transport measurements](https://github.com/unphased/vim-config/tree/master/spikes/image-transport).
+
+## Install
+
+On Unix with Rust 1.93 or newer:
 
 ```sh
-make -C ~/.vim/jpg-preview
-~/.vim/jpg-preview/target/release/jpg-preview photo.ARW 40 20 60 1
+cargo install --locked --git https://github.com/unphased/kitty-preview kitty-preview
+kitty-preview photo.ARW 40 20 60 1
 ```
+
+Put Cargo's bin directory on `PATH`. With [vim-config][vim-config] checked out
+under `~/.vim`, `make -C ~/.vim install-lf-preview` runs the same installer.
+Use `lf -config ~/.vim/lfrc` or link that file as your lf config. Use an lf
+version with `tty-write` support (r42 tested). Building dfdu does not use this
+CLI: Cargo builds the shared library directly from its pinned Git dependency.
 
 Arguments are `[--lf-id ID] IMAGE WIDTH HEIGHT X Y`, with dimensions/position in
 terminal cells. Standalone output is a Kitty graphics stream on stdout.
@@ -24,7 +35,7 @@ Rust library directly. Neither needs Poppler. lf does not preload graphics.
 
 ```text
 lf   → CLI ──┐
-             ├→ shared decode/raster → Fast/Paeth PNG → Kitty upload
+             ├→ kitty-preview library → Fast/Paeth PNG → Kitty upload
  dfdu → API ─┘
 ```
 
@@ -37,14 +48,9 @@ seconds, before it touches the terminal or receipts. The input and raster bounds
 do not cap Hayro's internal memory use; this is not a PDF sandbox.
 See the [PDF spike](PDF-SPIKE.md) for earlier measurements.
 
-Build on each machine running lf (Rust 1.93+). The binary can also be installed
-as `jpg-preview` on PATH. Root `make all` builds it; `make test` runs its tests.
-With lf installed and the release binary built, run the isolated real-LF PTY
-smoke test with `LF_REAL_SMOKE=1 python3 ~/.vim/test-lf-previewer.py`. It checks
-original 512×512 pixels with 256×256 placement and real PDF uploads with
-metadata-only redraw/resize/move, selection/file-version invalidation,
-acknowledgement, quit, and resource cleanup;
-this fast-sink check does not replace visual Ghostty tests.
+From a source checkout, `make` builds the CLI and runs the Rust tests;
+`make test` just runs the tests. With the CLI and lf on `PATH`,
+`LF_REAL_SMOKE=1 python3 ~/.vim/test-lf-previewer.py` runs the integration tests.
 
 - **JPEG:** pure-Rust decoding and EXIF orientation, lossless PNG protocol output.
 - **PNG:** pure-Rust decoding; alpha preserved.
@@ -72,7 +78,7 @@ frontend should call `upload_image` for new content, retain the image ID, and us
 `place_image` for geometry changes. Our dfdu integration follows that split; the lf CLI uses
 resident receipts to reuse the upload across helper invocations.
 
-The `jpg_preview` Rust library exposes `is_supported_image(path)` for
+The `kitty_preview` Rust library exposes `is_supported_image(path)` for
 case-insensitive extension detection (not content validation), and
 `render(path, cells_w, cells_h, x, y, image_id)` to return a complete Kitty
 stream as `Vec<u8>`. Bounds and zero-based coordinates are terminal cells;

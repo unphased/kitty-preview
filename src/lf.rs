@@ -136,6 +136,7 @@ fn process_birth(_id: u32) -> Option<u64> {
 }
 
 fn receipt_directory(create: bool) -> io::Result<Option<PathBuf>> {
+    // Keep the legacy directory names so old and new lf helpers share locks and cleanup.
     private_directory("jpg-preview-receipts", create)
 }
 

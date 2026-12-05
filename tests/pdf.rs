@@ -1,5 +1,5 @@
 use image::GenericImageView;
-use jpg_preview::pdf::rasterize;
+use kitty_preview::pdf::rasterize;
 use std::path::{Path, PathBuf};
 
 fn fixture() -> PathBuf {
