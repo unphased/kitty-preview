@@ -15,15 +15,17 @@ See the [transport measurements](https://github.com/unphased/vim-config/tree/mas
 
 ## Install
 
-On Unix with Rust 1.93 or newer:
+On Unix with Rust 1.93 or newer, install from a checkout:
 
 ```sh
-cargo install --locked --git https://github.com/unphased/kitty-preview kitty-preview
-kitty-preview photo.ARW 40 20 60 1
+git clone https://github.com/unphased/kitty-preview
+make -C kitty-preview install
 ```
 
-Put Cargo's bin directory on `PATH`. With [vim-config][vim-config] checked out
-under `~/.vim`, `make -C ~/.vim install-lf-preview` runs the same installer.
+This installs the checkout's CLI into Cargo's bin directory (`~/.cargo/bin` by
+default). If you already have [vim-config][vim-config] at `~/.vim`,
+`make -C ~/.vim install-lf-preview` does the same thing directly from Git, with
+no separate checkout. The lf hooks look on `PATH` and in `~/.cargo/bin`.
 Use `lf -config ~/.vim/lfrc` or link that file as your lf config. Use an lf
 version with `tty-write` support (r42 tested). Building dfdu does not use this
 CLI: Cargo builds the shared library directly from its pinned Git dependency.
