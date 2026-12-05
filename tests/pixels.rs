@@ -93,13 +93,28 @@ fn resize_fits_both_orientations_without_upscaling() {
 }
 
 #[test]
+fn png_dimensions_do_not_decode_idat() {
+    let mut png = pixels::encode_png(&RgbaImage::new(7, 3).into()).unwrap();
+    let idat = png.windows(4).position(|chunk| chunk == b"IDAT").unwrap();
+    // Keep the IDAT header but remove its compressed pixels.
+    png.truncate(idat + 4);
+    assert_eq!(pixels::dimensions(&png).unwrap(), (7, 3));
+    assert!(pixels::decode(&png).is_err());
+}
+
+#[test]
 fn png_and_jpeg_round_trip_dimensions() {
-    let img = RgbaImage::from_pixel(7, 3, Rgba([11, 22, 33, 100])).into();
+    let mut rgba = RgbaImage::from_pixel(7, 3, Rgba([11, 22, 33, 100])).into_raw();
+    rgba.push(0); // ImageBuffer accepts spare storage; encoders must ignore it.
+    let img = RgbaImage::from_raw(7, 3, rgba).unwrap().into();
     let png = pixels::encode_png(&img).unwrap();
     let jpeg = pixels::encode_jpeg(&img, 90).unwrap();
     assert_eq!(pixels::sniff(&png), Some(Format::Png));
     assert_eq!(pixels::sniff(&jpeg), Some(Format::Jpeg));
-    assert_eq!(pixels::decode(&png).unwrap(), img);
+    assert_eq!(
+        pixels::decode(&png).unwrap().into_rgba8(),
+        RgbaImage::from_pixel(7, 3, Rgba([11, 22, 33, 100]))
+    );
     assert!(!pixels::decode(&jpeg).unwrap().color().has_alpha());
     for encoded in [png, jpeg] {
         assert_eq!(pixels::dimensions(&encoded).unwrap(), (7, 3));

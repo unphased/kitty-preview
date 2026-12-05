@@ -9,17 +9,14 @@ mod cli;
 #[cfg(unix)]
 mod lf;
 pub mod pdf;
+pub mod pixels;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use fast_image_resize as fir;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{
-    ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
-};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use pixels::{fit_dimensions, limited_decoder, oriented_dimensions};
 
 const MAX_PIXELS: u64 = 64_000_000;
-const MAX_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ENCODED_BYTES: u64 = 128 * 1024 * 1024;
 #[cfg(any(unix, test))]
 const IMAGE_ID: u32 = 424_242;
@@ -118,41 +115,20 @@ pub fn dimensions(path: &std::path::Path) -> Result<(u32, u32), Box<dyn Error>> 
         .is_some_and(|ext| ext.eq_ignore_ascii_case("arw"))
     {
         let extracted = arw::extract(&mut file)?;
-        let mut reader = ImageReader::new(Cursor::new(extracted.bytes)).with_guessed_format()?;
+        let reader = ImageReader::new(Cursor::new(extracted.bytes)).with_guessed_format()?;
         if reader.format() != Some(ImageFormat::Jpeg) {
             return Err("ARW embedded payload is not a JPEG image".into());
         }
-        reader.limits(decode_limits());
-        return oriented_dimensions(reader.into_decoder()?, extracted.orientation);
+        return oriented_dimensions(limited_decoder(reader)?, extracted.orientation);
     }
     if file.metadata()?.len() > MAX_ENCODED_BYTES {
         return Err("encoded image exceeds input size limit".into());
     }
-    let mut reader = ImageReader::new(io::BufReader::new(file)).with_guessed_format()?;
+    let reader = ImageReader::new(io::BufReader::new(file)).with_guessed_format()?;
     if !matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return Err("input is not a supported JPEG or PNG image".into());
     }
-    reader.limits(decode_limits());
-    oriented_dimensions(reader.into_decoder()?, None)
-}
-
-fn oriented_dimensions(
-    mut decoder: impl ImageDecoder,
-    orientation_override: Option<image::metadata::Orientation>,
-) -> Result<(u32, u32), Box<dyn Error>> {
-    let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(format!("image exceeds the {MAX_PIXELS}-pixel safety limit").into());
-    }
-    let orientation = match orientation_override {
-        Some(orientation) => orientation,
-        None => decoder.orientation()?,
-    };
-    Ok(if orientation.to_exif() >= 5 {
-        (height, width)
-    } else {
-        (width, height)
-    })
+    oriented_dimensions(limited_decoder(reader)?, None)
 }
 
 /// Upload original-resolution, oriented image pixels (or PDF page one) and place
@@ -247,12 +223,11 @@ fn prepare_path(
     if is_arw {
         let extracted = arw::extract(&mut File::open(path)?)?;
         let input_bytes = extracted.bytes.len();
-        let mut reader = ImageReader::new(Cursor::new(extracted.bytes)).with_guessed_format()?;
+        let reader = ImageReader::new(Cursor::new(extracted.bytes)).with_guessed_format()?;
         if reader.format() != Some(ImageFormat::Jpeg) {
             return Err("ARW embedded payload is not a JPEG image".into());
         }
-        reader.limits(decode_limits());
-        let decoder = reader.into_decoder()?;
+        let decoder = limited_decoder(reader)?;
         let read = started.elapsed();
         let mut prepared =
             prepare_with_orientation(decoder, max_width, max_height, extracted.orientation)?;
@@ -268,35 +243,25 @@ fn prepare_path(
         let read = started.elapsed();
         let started = Instant::now();
         let page = pdf::rasterize_bytes(encoded, 1)?;
-        let image = DynamicImage::ImageRgba8(page.image).into_rgb8();
-        let (width, height) = image.dimensions();
+        let image = DynamicImage::from(DynamicImage::ImageRgba8(page.image).into_rgb8());
         let timings = Timings {
             read,
             decode: started.elapsed(),
             input_bytes,
             ..Timings::default()
         };
-        return encode_png(image.as_raw(), width, height, ColorType::Rgb8, timings);
+        return encode_prepared_png(&image, timings);
     }
-    let mut reader = ImageReader::new(Cursor::new(encoded)).with_guessed_format()?;
+    let reader = ImageReader::new(Cursor::new(encoded)).with_guessed_format()?;
     if !matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return Err("input is not a supported JPEG, PNG or PDF".into());
     }
-    reader.limits(decode_limits());
-    let decoder = reader.into_decoder()?;
+    let decoder = limited_decoder(reader)?;
     let read = started.elapsed();
     let mut prepared = prepare(decoder, max_width, max_height)?;
     prepared.timings.read = read;
     prepared.timings.input_bytes = input_bytes;
     Ok(prepared)
-}
-
-fn decode_limits() -> Limits {
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(u16::MAX.into());
-    limits.max_image_height = Some(u16::MAX.into());
-    limits.max_alloc = Some(MAX_DECODE_BYTES);
-    limits
 }
 
 fn read_bounded(input: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
@@ -319,106 +284,46 @@ fn prepare(
 }
 
 fn prepare_with_orientation(
-    mut decoder: impl ImageDecoder,
+    decoder: impl ImageDecoder,
     max_width: usize,
     max_height: usize,
     orientation_override: Option<image::metadata::Orientation>,
 ) -> Result<PreparedImage, Box<dyn Error>> {
-    let (source_width, source_height) = decoder.dimensions();
-    if u64::from(source_width) * u64::from(source_height) > MAX_PIXELS {
-        return Err(format!("image exceeds the {MAX_PIXELS}-pixel safety limit").into());
-    }
     if max_width == 0 || max_height == 0 {
         return Err("target pixel dimensions must be greater than zero".into());
     }
 
-    let mut timings = Timings::default();
+    let (decoded, decode, orient) = pixels::decode_oriented(decoder, orientation_override)?;
     let started = Instant::now();
-    let orientation = match orientation_override {
-        Some(orientation) => orientation,
-        None => decoder.orientation()?,
-    };
-    let mut decoded = DynamicImage::from_decoder(decoder)?;
-    timings.decode = started.elapsed();
-    let started = Instant::now();
-    decoded.apply_orientation(orientation);
-    timings.orient = started.elapsed();
-    let started = Instant::now();
-    let has_alpha = decoded.color().has_alpha();
     let (width, height) = fit_dimensions(decoded.width(), decoded.height(), max_width, max_height);
-    let (pixels, color_type) = if has_alpha {
-        let source = decoded.into_rgba8();
-        let pixels = if width == source.width() && height == source.height() {
-            source.into_raw()
-        } else {
-            let src = fir::images::Image::from_vec_u8(
-                source.width(),
-                source.height(),
-                source.into_raw(),
-                fir::PixelType::U8x4,
-            )?;
-            let mut dst = fir::images::Image::new(width, height, fir::PixelType::U8x4);
-            let options = fir::ResizeOptions::new()
-                .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
-            fir::Resizer::new().resize(&src, &mut dst, Some(&options))?;
-            dst.into_vec()
-        };
-        (pixels, ColorType::Rgba8)
-    } else {
-        let source = decoded.into_rgb8();
-        let pixels = if width == source.width() && height == source.height() {
-            source.into_raw()
-        } else {
-            let src = fir::images::Image::from_vec_u8(
-                source.width(),
-                source.height(),
-                source.into_raw(),
-                fir::PixelType::U8x3,
-            )?;
-            let mut dst = fir::images::Image::new(width, height, fir::PixelType::U8x3);
-            let options = fir::ResizeOptions::new()
-                .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear));
-            fir::Resizer::new().resize(&src, &mut dst, Some(&options))?;
-            dst.into_vec()
-        };
-        (pixels, ColorType::Rgb8)
+    let image = pixels::resize_to(
+        decoded,
+        width,
+        height,
+        fast_image_resize::FilterType::Bilinear,
+    )?;
+    let timings = Timings {
+        decode,
+        orient,
+        resize: started.elapsed(),
+        ..Timings::default()
     };
-    timings.resize = started.elapsed();
-    encode_png(&pixels, width, height, color_type, timings)
+    encode_prepared_png(&image, timings)
 }
 
-fn encode_png(
-    pixels: &[u8],
-    width: u32,
-    height: u32,
-    color_type: ColorType,
+fn encode_prepared_png(
+    image: &DynamicImage,
     mut timings: Timings,
 ) -> Result<PreparedImage, Box<dyn Error>> {
     let started = Instant::now();
-    let mut payload = Vec::new();
-    PngEncoder::new_with_quality(&mut payload, CompressionType::Fast, FilterType::Paeth)
-        .write_image(pixels, width, height, color_type.into())?;
+    let payload = pixels::encode_png(image)?;
     timings.compress = started.elapsed();
     Ok(PreparedImage {
-        width,
-        height,
+        width: image.width(),
+        height: image.height(),
         payload,
         timings,
     })
-}
-
-fn fit_dimensions(
-    source_width: u32,
-    source_height: u32,
-    max_width: usize,
-    max_height: usize,
-) -> (u32, u32) {
-    let scale = (max_width as f64 / f64::from(source_width))
-        .min(max_height as f64 / f64::from(source_height))
-        .min(1.0);
-    let width = (f64::from(source_width) * scale).round().max(1.0) as u32;
-    let height = (f64::from(source_height) * scale).round().max(1.0) as u32;
-    (width, height)
 }
 
 #[cfg(test)]
@@ -502,7 +407,7 @@ mod tests {
     #[cfg(unix)]
     use crate::cli::{parse_args, parse_cell_pixels, parse_control_args};
     use image::codecs::jpeg::JpegEncoder;
-    use image::RgbImage;
+    use image::{ColorType, RgbImage};
     #[cfg(unix)]
     use std::ffi::OsString;
     use std::io::Cursor;
@@ -586,11 +491,7 @@ mod tests {
     }
 
     fn png(width: u32, height: u32, bytes: &[u8], color: ColorType) -> Vec<u8> {
-        let mut encoded = Vec::new();
-        PngEncoder::new_with_quality(&mut encoded, CompressionType::Fast, FilterType::Paeth)
-            .write_image(bytes, width, height, color.into())
-            .unwrap();
-        encoded
+        pixels::encode_png_bytes(bytes, width, height, color.into()).unwrap()
     }
 
     fn decode_test_image(bytes: &[u8], max_width: usize, max_height: usize) -> PreparedImage {
